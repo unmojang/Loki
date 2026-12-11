@@ -57,6 +57,7 @@ public class Loki {
         // Anti-features
         inst.addTransformer(new PatchyTransformer());
         inst.addTransformer(new PlayerAttributesTransformer());
+        inst.addTransformer(new AllowMultiplayerTransformer()); // Keep multiplayer available on 1.16.4-1.16.5
 
         // Applet Launcher
         inst.addTransformer(new AppletLauncherLoginTransformer()); // Handle pre-Yggdrasil login flow
