@@ -135,6 +135,7 @@ public class LokiUtil {
             conn.connect();
             if (conn.getResponseCode() == HttpURLConnection.HTTP_FORBIDDEN) {
                 Loki.log.error("**** CONNECTION WAS FORBIDDEN TO THE API SERVER!");
+                if (Loki.log.isDebugEnabled()) logForbiddenResponse(conn);
                 Loki.log.error("Loki was forbidden from connecting to your API server. This may be due");
                 Loki.log.error("to your API server using Cloudflare, which blocks connections to Java");
                 Loki.log.error("user agents. See Loki's troubleshooting documentation for more");
@@ -170,6 +171,36 @@ public class LokiUtil {
             Loki.log.error("and as much information about your API server environment as possible.");
             Loki.log.error("Connection failed", e);
             throw new RuntimeException(e);
+        }
+    }
+
+    private static void logForbiddenResponse(HttpURLConnection conn) {
+        String status = conn.getHeaderField(0);
+        Loki.log.debug("API server response: " + (status != null ? status : "HTTP 403"));
+
+        InputStream in = conn.getErrorStream();
+        if (in == null) return;
+        try {
+            Reader reader = new InputStreamReader(in, "UTF-8");
+            try {
+                int limit = 8192;
+                char[] body = new char[limit + 1];
+                int length = 0;
+                while (length < body.length) {
+                    int read = reader.read(body, length, body.length - length);
+                    if (read == -1) break;
+                    length += read;
+                }
+                if (length > 0) {
+                    String message = new String(body, 0, Math.min(length, limit));
+                    Loki.log.debug("API server error body: " + Json.JSONObject.quote(message)
+                            + (length > limit ? " (truncated)" : ""));
+                }
+            } finally {
+                reader.close();
+            }
+        } catch (IOException e) {
+            Loki.log.debug("Failed to read API server error body", e);
         }
     }
 
