@@ -662,9 +662,10 @@ public class LokiUtil {
             initAuthlibInjectorAPI(authlibInjectorURL);
         } else {
             String sessionHost = System.getProperty("minecraft.api.session.host", MANIFEST_ATTRS.get("SessionHost"));
-            System.setProperty("mojang.sessionserver", sessionHost + "/session/minecraft/hasJoined"); // Velocity
+            String hasJoinedUrl = sessionHost.replaceAll("/+$", "") + "/session/minecraft/hasJoined";
+            System.setProperty("mojang.sessionserver", hasJoinedUrl); // Velocity
             conditionallySetUserAgent(sessionHost);
-            checkConnectivity(sessionHost);
+            checkConnectivity(hasJoinedUrl);
         }
 
         initAPIHostProperties();
