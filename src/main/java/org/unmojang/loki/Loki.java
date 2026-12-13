@@ -77,6 +77,7 @@ public class Loki {
 
         // Misc fixes
         inst.addTransformer(new BungeeCordTransformer()); // Patch BungeeCord's public key check and username filter
+        inst.addTransformer(new CitizensTransformer()); // Keep Citizens2 profile lookups on the current session server
         inst.addTransformer(new ConcatenateURLTransformer()); // Prevent port number being ignored in old authlib, if you specified it
         inst.addTransformer(new ReIndevGetSkinTransformer()); // Fix a bug in ReIndev's ThreadGetSkin
         inst.addTransformer(new MCOSEMultiplayerTransformer()); // Propagate Loki into MCOSE server subprocess
