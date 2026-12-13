@@ -5,6 +5,7 @@ import org.unmojang.loki.util.Json;
 import org.unmojang.loki.util.UuidBatcher;
 import org.unmojang.loki.util.logger.NilLogger;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -25,15 +26,11 @@ public class Hooks {
 
     private static final NilLogger log = NilLogger.get("Loki");
     private static final int UUID_CACHE_MAX = 256;
-    private static final Map<String, String> nameToUUIDCache = Collections.synchronizedMap(
-            new LinkedHashMap<String, String>(16, 0.75f, true) {
-                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-                    return size() > UUID_CACHE_MAX;
-                }
-            });
-    private static final ConcurrentHashMap<String, TextureEntry> uuidToTexturesCache = new ConcurrentHashMap<String, TextureEntry>();
+    private static final Map<String, String> nameToUUIDCache = uuidCache();
+    private static final Map<String, TextureEntry> uuidToTexturesCache = uuidCache();
     private static final long TEXTURE_CACHE_TTL_MS = 300000L; // 5 minutes
     private static volatile long textureRateLimitUntil = 0L;
+    private static volatile WeakReference<Object> lanHost = new WeakReference<Object>(null);
 
     private static final int NEGATIVE_CACHE_MAX = 512;
     private static final Map<String, Long> negativeLookupCache = Collections.synchronizedMap(
@@ -258,23 +255,44 @@ public class Hooks {
         command.addAll(Arrays.asList(LauncherHooks.getLokiJVMArgs()));
     }
 
+    private static <V> Map<String, V> uuidCache() {
+        return Collections.synchronizedMap(new LinkedHashMap<String, V>(16, 0.75f, true) {
+            protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
+                return size() > UUID_CACHE_MAX;
+            }
+        });
+    }
+
     private static final class TextureEntry {
         final String[] data;
         final long expiry;
-        TextureEntry(String[] data, long expiry) {
+        TextureEntry(String[] data) {
             this.data = data;
-            this.expiry = expiry;
+            expiry = System.currentTimeMillis() + (data == null ? NEGATIVE_CACHE_TTL_MS : TEXTURE_CACHE_TTL_MS);
         }
     }
 
-    private static String[] cachedTextures(String uuid) {
+    private static TextureEntry cachedTextures(String uuid) {
         TextureEntry entry = uuidToTexturesCache.get(uuid);
-        if (entry == null) return null;
-        if (System.currentTimeMillis() >= entry.expiry) {
-            uuidToTexturesCache.remove(uuid, entry);
+        return entry != null && System.currentTimeMillis() < entry.expiry ? entry : null;
+    }
+
+    private static String[] loadTextures(String uuid) {
+        TextureEntry cached = cachedTextures(uuid);
+        if (cached != null) return cached.data;
+        if (OFFLINE_MODE || System.currentTimeMillis() < textureRateLimitUntil) return null;
+
+        String[] data = null;
+        try {
+            data = fetchTexturesData(uuid);
+        } catch (UuidBatcher.RateLimitedException e) {
+            textureRateLimitUntil = System.currentTimeMillis() + e.retryAfterMs;
             return null;
+        } catch (Exception e) {
+            log.debug("Failed to load textures for " + uuid, e);
         }
-        return entry.data;
+        uuidToTexturesCache.put(uuid, new TextureEntry(data));
+        return data;
     }
 
     private static String[] fetchTexturesData(String uuid) throws Exception {
@@ -284,35 +302,30 @@ public class Hooks {
         conn.setRequestMethod("GET");
         conn.setConnectTimeout(5000);
         conn.setReadTimeout(5000);
-        if (conn.getResponseCode() == 429) throw UuidBatcher.rateLimited(conn);
-        if (conn.getResponseCode() != 200) return null;
-        Json.JSONArray props = new Json.JSONObject(HttpUtil.readStream(conn.getInputStream())).getJSONArray("properties");
-        for (int i = 0; i < props.length(); i++) {
-            Json.JSONObject prop = props.getJSONObject(i);
-            if ("textures".equals(prop.optString("name", ""))) {
-                return new String[]{ prop.getString("value"), prop.optString("signature", null) };
+        try {
+            int status = conn.getResponseCode();
+            if (status == 429) throw UuidBatcher.rateLimited(conn);
+            if (status != 200) return null;
+            Json.JSONArray props = new Json.JSONObject(HttpUtil.readStream(conn.getInputStream())).getJSONArray("properties");
+            for (int i = 0; i < props.length(); i++) {
+                Json.JSONObject prop = props.getJSONObject(i);
+                if ("textures".equals(prop.optString("name", ""))) {
+                    return new String[]{ prop.getString("value"), prop.optString("signature", null) };
+                }
             }
+            return null;
+        } finally {
+            conn.disconnect();
         }
-        return null;
     }
 
     private static void submitTextureFetch(final String username, final String uuid) {
         TEXTURE_FETCH_POOL.execute(new Runnable() {
             public void run() {
                 try {
-                    if (cachedTextures(uuid) == null) {
-                        String[] texturesData = fetchTexturesData(uuid);
-                        if (texturesData == null) {
-                            negativeLookupCache.put(username, System.currentTimeMillis() + NEGATIVE_CACHE_TTL_MS);
-                            return;
-                        }
-                        uuidToTexturesCache.put(uuid, new TextureEntry(texturesData, System.currentTimeMillis() + TEXTURE_CACHE_TTL_MS));
+                    if (loadTextures(uuid) != null) {
                         log.info("Successfully fetched missing textures for player " + username);
                     }
-                } catch (UuidBatcher.RateLimitedException e) {
-                    textureRateLimitUntil = System.currentTimeMillis() + e.retryAfterMs;
-                } catch (Exception e) {
-                    negativeLookupCache.put(username, System.currentTimeMillis() + NEGATIVE_CACHE_TTL_MS);
                 } finally {
                     pendingLookups.remove(username);
                 }
@@ -323,8 +336,8 @@ public class Hooks {
     private static String[] resolveTextures(final String username) {
         String uuid = nameToUUIDCache.get(username);
         if (uuid != null) {
-            String[] cached = cachedTextures(uuid);
-            if (cached != null) return cached;
+            TextureEntry cached = cachedTextures(uuid);
+            if (cached != null) return cached.data;
         }
 
         Long expiry = negativeLookupCache.get(username);
@@ -352,6 +365,56 @@ public class Hooks {
         return null;
     }
 
+    public static void rememberLanHost(Object profile) {
+        lanHost = new WeakReference<Object>(profile);
+    }
+
+    public static void prepareLanHost() {
+        fillTextures(lanHost.get(), true);
+    }
+
+    public static void repairUnsignedTextures(Object profile, boolean secure) {
+        if (secure) fillTextures(profile, false);
+    }
+
+    public static void fillSignedTextures(Object profile, boolean secure) {
+        if (secure) fillTextures(profile, true);
+    }
+
+    private static void fillTextures(Object profile, boolean includeMissing) {
+        if (profile == null) return;
+        try {
+            Object map = profile.getClass().getMethod("getProperties").invoke(profile);
+            Collection<?> textures = (Collection<?>) map.getClass().getMethod("get", Object.class).invoke(map, "textures");
+            if (textures.isEmpty()) {
+                if (!includeMissing) return;
+            } else {
+                Object first = textures.iterator().next();
+                if (Boolean.TRUE.equals(first.getClass().getMethod("hasSignature").invoke(first))) return;
+            }
+
+            UUID id = (UUID) profile.getClass().getMethod("getId").invoke(profile);
+            if (id == null) return;
+            String[] data = loadTextures(id.toString().replace("-", ""));
+            if (data == null || data[1] == null || data[1].length() == 0) return;
+            replaceTextures(map, textureProperty(profile, data));
+        } catch (Exception e) {
+            log.warn("Failed to load signed textures", e);
+        }
+    }
+
+    private static void replaceTextures(Object map, Object property) throws Exception {
+        map.getClass().getMethod("removeAll", Object.class).invoke(map, "textures");
+        map.getClass().getMethod("put", Object.class, Object.class).invoke(map, "textures", property);
+    }
+
+    private static Object textureProperty(Object profile, String[] texturesData) throws Exception {
+        Class<?> propertyClass = profile.getClass().getClassLoader()
+                .loadClass("com.mojang.authlib.properties.Property");
+        Constructor<?> ctor = propertyClass.getConstructor(String.class, String.class, String.class);
+        return ctor.newInstance("textures", texturesData[0], texturesData[1]);
+    }
+
     private static Object getMissingTexturesProperty(Object profile) {
         try {
             Object propertiesMap;
@@ -374,10 +437,7 @@ public class Hooks {
             String[] texturesData = resolveTextures(username);
             if (texturesData == null) return null;
 
-            Class<?> propertyClass = profile.getClass().getClassLoader()
-                    .loadClass("com.mojang.authlib.properties.Property");
-            Constructor<?> ctor = propertyClass.getConstructor(String.class, String.class, String.class);
-            return ctor.newInstance("textures", texturesData[0], texturesData[1]);
+            return textureProperty(profile, texturesData);
         } catch (Throwable t) {
             t.printStackTrace();
             return null;
@@ -394,9 +454,7 @@ public class Hooks {
                 } catch (NoSuchMethodException e) {
                     propertiesMap = profile.getClass().getMethod("properties").invoke(profile); // ~1.21.10+
                 }
-                Class<?> propertiesMapClass = propertiesMap.getClass();
-                propertiesMapClass.getMethod("removeAll", Object.class).invoke(propertiesMap, "textures");
-                propertiesMapClass.getMethod("put", Object.class, Object.class).invoke(propertiesMap, "textures", property);
+                replaceTextures(propertiesMap, property);
             }
             Method original = instance.getClass().getDeclaredMethod("getTextures$original", profile.getClass(), boolean.class);
             original.setAccessible(true);

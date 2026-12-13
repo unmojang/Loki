@@ -44,6 +44,7 @@ public class Loki {
         // Textures
         inst.addTransformer(new AllowedDomainTransformer()); // Allowed texture domains. 1.7.6-1.16.5, 1.17-1.19.2, 1.19.3+
         inst.addTransformer(new SignatureValidTransformer()); // Stub texture signature checks. 1.7.6-1.18.2
+        inst.addTransformer(new LegacyProfileTransformer()); // MC-52974
         inst.addTransformer(new FetchTexturesByPlayerNameTransformer()); // Fetch textures on offline mode servers
 
         // Public keys
