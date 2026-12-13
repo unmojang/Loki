@@ -3,9 +3,9 @@ package org.unmojang.loki.transformers;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.*;
+import org.unmojang.loki.Discovery;
 import org.unmojang.loki.Loki;
 import org.unmojang.loki.LokiUtil;
-import org.unmojang.loki.RequestInterceptor;
 
 public class DiscoveryServiceTransformer extends LokiTransformer {
 
@@ -16,7 +16,7 @@ public class DiscoveryServiceTransformer extends LokiTransformer {
     }
 
     protected boolean patch(ClassNode cn, String className) {
-        boolean changed = false;
+        String discovery = null;
 
         for (MethodNode mn : cn.methods) {
             if ("createDiscoverySupplier".equals(mn.name)
@@ -30,11 +30,14 @@ public class DiscoveryServiceTransformer extends LokiTransformer {
                 InsnList insns = new InsnList();
                 insns.add(new MethodInsnNode(Opcodes.INVOKESTATIC, OBJECT_MAPPER, "create",
                         "()L" + OBJECT_MAPPER + ";", false));
-                String signalingHost = RequestInterceptor.YGGDRASIL_MAP.get("signaling-afd.franchise.minecraft-services.net");
-                if (signalingHost == null) insns.add(new InsnNode(Opcodes.ACONST_NULL));
-                else insns.add(new LdcInsnNode(signalingHost));
-                insns.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "org/unmojang/loki/hooks/Hooks",
-                        "getDiscoveryJson", "(Ljava/lang/String;)Ljava/lang/String;", false));
+                if (discovery == null) discovery = Discovery.getJson(null);
+                // A class-file string holds at most 65535 bytes of modified UTF-8.
+                final int chunk = 65535 / 3;
+                for (int i = 0; i < discovery.length(); i += chunk) {
+                    insns.add(new LdcInsnNode(discovery.substring(i, Math.min(i + chunk, discovery.length()))));
+                    if (i > 0) insns.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "java/lang/String",
+                            "concat", "(Ljava/lang/String;)Ljava/lang/String;", false));
+                }
                 insns.add(new LdcInsnNode(Type.getObjectType("com/mojang/authlib/services/response/discovery/DiscoveryResponse")));
                 insns.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, OBJECT_MAPPER, "readValue",
                         "(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;", false));
@@ -46,10 +49,9 @@ public class DiscoveryServiceTransformer extends LokiTransformer {
                 mn.instructions.add(insns);
 
                 Loki.log.debug("Patching " + LokiUtil.getFqmn(className, mn.name, mn.desc));
-                changed = true;
             }
         }
 
-        return changed;
+        return discovery != null;
     }
 }

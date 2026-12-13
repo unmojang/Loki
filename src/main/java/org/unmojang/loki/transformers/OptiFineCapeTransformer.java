@@ -11,7 +11,7 @@ import org.unmojang.loki.RequestInterceptor;
 public class OptiFineCapeTransformer extends LokiTransformer {
 
     protected boolean matches(String className) {
-        return className.endsWith("CapeUtils") && !Loki.modded_capes && !RequestInterceptor.IS_MOJANG;
+        return className.endsWith("CapeUtils") && !Loki.modded_capes && !RequestInterceptor.isMojang();
     }
 
     protected boolean patch(ClassNode cn, String className) {

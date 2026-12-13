@@ -53,7 +53,7 @@ public class Ygglib {
 
     private static final HttpUtil.ConnectionFactory ACCOUNT_API = new HttpUtil.ConnectionFactory() {
         public HttpURLConnection open(String pathSuffix) throws Exception {
-            URL url = getYggdrasilUrl(new URL("https://api.mojang.com" + pathSuffix), null);
+            URL url = getYggdrasilUrl(new URL("https://api.mojang.com" + pathSuffix));
             URLStreamHandler handler = Hooks.DEFAULT_HANDLERS.get(url.getProtocol());
             return RequestInterceptor.openWithParent(url, handler);
         }
@@ -102,7 +102,7 @@ public class Ygglib {
     public static String getTexturesProperty(String uuid, boolean returnProfileJson) throws Exception {
         try {
             URL textureUrl = new URL("https://sessionserver.mojang.com/session/minecraft/profile/" + URLEncoder.encode(uuid, "UTF-8") + "?unsigned=false");
-            textureUrl = getYggdrasilUrl(textureUrl, null);
+            textureUrl = getYggdrasilUrl(textureUrl);
             URLStreamHandler handler = Hooks.DEFAULT_HANDLERS.get(textureUrl.getProtocol());
 
             for (int attempt = 0; ; attempt++) {
@@ -140,7 +140,7 @@ public class Ygglib {
             Json.JSONObject skinOrCape = texturesObj.getJSONObject(type);
             String textureUrl = skinOrCape.getString("url");
             if (textureUrl == null) return FakeURLConnection(originalUrl, originalConn, 204, null);
-            if (RequestInterceptor.YGGDRASIL_MAP.get("sessionserver.mojang.com").startsWith("http://")) {
+            if (RequestInterceptor.routes.base("sessionserver.mojang.com").startsWith("http://")) {
                 textureUrl = textureUrl.replaceFirst("^https://", "http://");
             }
 
@@ -246,7 +246,7 @@ public class Ygglib {
             Loki.log.debug("UUID of " + username + ": " + uuid);
 
             URL url = new URL("https://sessionserver.mojang.com/session/minecraft/join");
-            url = getYggdrasilUrl(url, null);
+            url = getYggdrasilUrl(url);
             URLStreamHandler handler = Hooks.DEFAULT_HANDLERS.get(url.getProtocol());
             HttpURLConnection conn = RequestInterceptor.openWithParent(url, handler);
             try {
@@ -297,7 +297,7 @@ public class Ygglib {
             String ip = params.get("ip");
 
             URL url = new URL("https://sessionserver.mojang.com/session/minecraft/hasJoined?username=" + user + "&serverId=" + serverId + (ip != null ? "&ip=" + ip : ""));
-            url = getYggdrasilUrl(url, null);
+            url = getYggdrasilUrl(url);
             URLStreamHandler handler = Hooks.DEFAULT_HANDLERS.get(url.getProtocol());
             HttpURLConnection conn = RequestInterceptor.openWithParent(url, handler);
             try {
@@ -319,26 +319,8 @@ public class Ygglib {
         return FakeURLConnection(originalUrl, originalConn, 200, "NO".getBytes("UTF-8"));
     }
 
-    @SuppressWarnings("ExtractMethodRecommender")
-    public static URL getYggdrasilUrl(URL originalUrl, URLConnection originalConn) throws MalformedURLException {
-        String replacement = RequestInterceptor.YGGDRASIL_MAP.get(originalUrl.getHost());
-        if (originalConn instanceof HttpsURLConnection && replacement.startsWith("http://")) {
-            Loki.log.warn("Cannot downgrade HttpsURLConnection to HTTP, forcing HTTPS!");
-            replacement = replacement.replaceFirst("^http://", "https://");
-        }
-        URL replacementUrl = new URL(replacement.startsWith("http") ? replacement
-                : originalUrl.getProtocol() + "://" + replacement);
-
-        String newPath = replacementUrl.getPath();
-        if (!newPath.endsWith("/") && originalUrl.getPath().length() != 0) newPath += "/";
-        newPath += originalUrl.getPath().startsWith("/") ? originalUrl.getPath().substring(1) : originalUrl.getPath();
-
-        String finalUrlStr = replacementUrl.getProtocol() + "://" + replacementUrl.getHost();
-        if (replacementUrl.getPort() != -1) finalUrlStr += ":" + replacementUrl.getPort();
-        finalUrlStr += newPath;
-        if (originalUrl.getQuery() != null) finalUrlStr += "?" + originalUrl.getQuery();
-
-        return new URL(finalUrlStr);
+    static URL getYggdrasilUrl(URL originalUrl) throws MalformedURLException {
+        return new URL(RequestInterceptor.routes.rewrite(originalUrl.toExternalForm(), false));
     }
 
     private static Json.JSONArray getManifestVersions() throws IOException {
@@ -648,7 +630,7 @@ public class Ygglib {
             if (!texturePayloadObj.has("textures")) throw new RuntimeException("textures object was null");
             Json.JSONObject texturesObj = texturePayloadObj.getJSONObject("textures");
 
-            if (RequestInterceptor.YGGDRASIL_MAP.get("sessionserver.mojang.com").startsWith("http://")) {
+            if (RequestInterceptor.routes.base("sessionserver.mojang.com").startsWith("http://")) {
                 if (texturesObj.has("SKIN")) {
                     Json.JSONObject skinObj = texturesObj.getJSONObject("SKIN");
                     String skinUrl = skinObj.optString("url", null);
@@ -688,7 +670,7 @@ public class Ygglib {
             if (!texturesObj.has("SKIN")) return FakeURLConnection(originalUrl, originalConn, 204, null);
             String skinUrl = texturesObj.getJSONObject("SKIN").optString("url", null);
             if (skinUrl == null) return FakeURLConnection(originalUrl, originalConn, 204, null);
-            if (RequestInterceptor.YGGDRASIL_MAP.get("sessionserver.mojang.com").startsWith("http://")) {
+            if (RequestInterceptor.routes.base("sessionserver.mojang.com").startsWith("http://")) {
                 skinUrl = skinUrl.replaceFirst("^https://", "http://");
             }
             URL parsedSkinUrl = new URL(skinUrl);

@@ -17,7 +17,7 @@ public class InetAddressTransformer implements ClassFileTransformer {
     private static final List<String> TARGET_HOSTS = new ArrayList<String>();
 
     static {
-        if (!Loki.modded_capes && !RequestInterceptor.IS_MOJANG) {
+        if (!Loki.modded_capes && !RequestInterceptor.isMojang()) {
             TARGET_HOSTS.add("s.optifine.net");
             TARGET_HOSTS.add("161.35.130.99"); // Cloaks+
             TARGET_HOSTS.add("api.rumblecapes.xyz");

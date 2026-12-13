@@ -287,34 +287,11 @@ public class LokiUtil {
         } catch (MalformedURLException ignored) {}
     }
 
-    private static String getAuthlibInjectorApiLocation(String server) {
-        if (Hooks.OFFLINE_MODE) {
-            try {
-                URL url = new URL(server);
-                String path = url.getPath();
-                if (path.length() == 0 || path.equals("/")) {
-                    server = server.replaceAll("/$", "") + "/authlib-injector";
-                    Loki.log.warn("Guessing Authlib-Injector API route: " + server);
-                }
-            } catch (MalformedURLException ignored) {}
-            return server;
-        }
-        try {
-            URL url = new URL(server);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setDoInput(true);
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(5000);
-            conn.connect();
-            String apiLocation = conn.getHeaderField("X-Authlib-Injector-Api-Location");
-            if (apiLocation == null) return null;
-            if (server.startsWith("http://")) return apiLocation.replaceFirst("^https://", "http://");
-            return apiLocation;
-        } catch (Exception e) {
-            Loki.log.error("Failed to get authlib-injector API location", e);
-            return null;
-        }
+    private static HttpURLConnection openMetadata(URL url) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setConnectTimeout(5000);
+        conn.setReadTimeout(5000);
+        return conn;
     }
 
     // See configuration.md for information on prefetched metadata
@@ -342,37 +319,14 @@ public class LokiUtil {
         keys.append(der);
     }
 
-    private static void initServerMetadata(String authlibInjectorApiLocation) {
-        String prefetched = decodePrefetchedMetadata();
-        if (prefetched == null && Hooks.OFFLINE_MODE) {
-            SERVER_NAME = "Offline";
-            return;
-        }
+    private static Json.JSONObject initServerMetadata(String jsonText) {
+        Json.JSONObject routes = null;
         try {
-            String jsonText = prefetched;
-            if (jsonText != null) {
-                Loki.log.debug("Using prefetched API metadata");
-            } else {
-                HttpURLConnection conn = (HttpURLConnection) new URL(authlibInjectorApiLocation).openConnection();
-                conn.setRequestMethod("GET");
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(5000);
-                conn.connect();
-
-                if (conn.getResponseCode() != 200) return;
-                jsonText = HttpUtil.readStream(conn.getInputStream());
-            }
             Json.JSONObject json = new Json.JSONObject(jsonText);
 
+            routes = json.optJSONObject("serverRoutes");
             Json.JSONObject meta = json.optJSONObject("meta");
-            if (meta != null) {
-                SERVER_NAME = meta.optString("serverName", "");
-                // GeyserMC's Floodgate Global Linking
-                // https://github.com/yushijinhun/authlib-injector/pull/295
-                if (meta.optBoolean("feature.floodgate_global_linking", false)) {
-                    RequestInterceptor.registerAliHost("api.geysermc.org", authlibInjectorApiLocation + "/geyser");
-                }
-            }
+            if (meta != null) SERVER_NAME = meta.optString("serverName", "");
 
             Json.JSONArray skinDomainsArr = json.optJSONArray("skinDomains");
             if (skinDomainsArr != null && !skinDomainsArr.isEmpty() && SERVER_TEXTURE_DOMAINS.isEmpty()) {
@@ -382,7 +336,6 @@ public class LokiUtil {
                 Loki.log.debug("Added texture domains: " + SERVER_TEXTURE_DOMAINS);
             }
 
-            // Signing keys for ProfileKeys, from the document already fetched
             StringBuilder signatureKeys = new StringBuilder();
             Json.JSONArray signatureKeysArr = json.optJSONArray("signaturePublickeys");
             if (signatureKeysArr != null) {
@@ -400,26 +353,44 @@ public class LokiUtil {
         } catch (Exception e) {
             Loki.log.error("Failed to get server metadata", e);
         }
+        return routes;
     }
 
     private static void initAuthlibInjectorAPI(String server) {
-        server = canonicalizeUrl(server);
-        String authlibInjectorApiLocation = getAuthlibInjectorApiLocation(server);
-        if (authlibInjectorApiLocation == null) authlibInjectorApiLocation = server;
-        while (authlibInjectorApiLocation.endsWith("/")) authlibInjectorApiLocation = authlibInjectorApiLocation.substring(0, authlibInjectorApiLocation.length() - 1);
-        Loki.log.info("Using authlib-injector API Server: " + authlibInjectorApiLocation);
-        System.setProperty("minecraft.api.env", "custom");
-        System.setProperty("minecraft.api.account.host", authlibInjectorApiLocation + "/api");
-        System.setProperty("minecraft.api.auth.host", authlibInjectorApiLocation + "/authserver");
-        System.setProperty("minecraft.api.profiles.host", authlibInjectorApiLocation + "/api");
-        System.setProperty("minecraft.api.session.host", authlibInjectorApiLocation + "/sessionserver");
-        System.setProperty("minecraft.api.services.host", authlibInjectorApiLocation + "/minecraftservices");
-        RequestInterceptor.registerAliHost("signaling-afd.franchise.minecraft-services.net", authlibInjectorApiLocation + "/signaling");
-
-        // Velocity
-        System.setProperty("mojang.sessionserver", authlibInjectorApiLocation + "/sessionserver/session/minecraft/hasJoined");
-
-        initServerMetadata(authlibInjectorApiLocation);
+        String root = canonicalizeUrl(server);
+        String metadata = decodePrefetchedMetadata();
+        if (metadata == null && Hooks.OFFLINE_MODE) {
+            SERVER_NAME = "Offline";
+            if (root.matches("https?://[^/]+/?")) {
+                root = root.replaceFirst("/$", "") + "/authlib-injector";
+                Loki.log.warn("Guessing Authlib-Injector API route: " + root);
+            }
+        } else if (metadata == null) {
+            HttpURLConnection conn = null;
+            try {
+                conn = openMetadata(new URL(root));
+                String location = conn.getHeaderField("X-Authlib-Injector-API-Location");
+                root = conn.getURL().toString();
+                if (location != null) {
+                    String ali = new URL(conn.getURL(), location).toString();
+                    if (!ali.equals(root)) {
+                        conn.disconnect();
+                        root = ali;
+                        conn = openMetadata(new URL(root));
+                    }
+                }
+                int status = conn.getResponseCode();
+                root = conn.getURL().toString();
+                if (status == 200) metadata = HttpUtil.readStream(conn.getInputStream());
+            } catch (IOException e) {
+                Loki.log.error("Failed to get server metadata", e);
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        root = root.replaceAll("/+$", "");
+        Loki.log.info("Using authlib-injector API Server: " + root);
+        new ServerRoutes(root, metadata == null ? null : initServerMetadata(metadata)).install();
     }
 
     private static void initAPIHostProperties() {
@@ -436,7 +407,7 @@ public class LokiUtil {
     }
 
     public static void apply1_21_9Fixes() {
-        String accountHost = RequestInterceptor.YGGDRASIL_MAP.get("api.mojang.com");
+        String accountHost = RequestInterceptor.routes.base("api.mojang.com");
         if (accountHost == null) return;
         if (System.getProperty("minecraft.api.profiles.host") == null) {
             System.setProperty("minecraft.api.profiles.host", accountHost);

@@ -12,13 +12,12 @@ import java.math.BigInteger;
 import java.net.*;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.*;
 
 public class RequestInterceptor {
-    public static final Map<String, String> YGGDRASIL_MAP;
+    static volatile ServerRoutes routes;
     private static final Set<String> INTERCEPTED_DOMAINS;
-    public static final boolean IS_MOJANG;
+    static final boolean FACTORY_ENABLED;
 
     static {
         try {
@@ -29,24 +28,23 @@ public class RequestInterceptor {
             Loki.disable_factory = true;
         }
 
+        FACTORY_ENABLED = !Loki.disable_factory && !isModernForge();
+
         String accountHost = System.getProperty("minecraft.api.account.host",
                 System.getProperty("minecraft.api.profiles.host"));
         String authHost = System.getProperty("minecraft.api.auth.host");
         String sessionHost = System.getProperty("minecraft.api.session.host");
         String servicesHost = System.getProperty("minecraft.api.services.host");
 
-        Map<String, String> tmp = new ConcurrentHashMap<String, String>();
+        Map<String, String> tmp = new HashMap<String, String>();
         putIfNotNull(tmp, "authserver.mojang.com", authHost != null ? authHost : LokiUtil.MANIFEST_ATTRS.get("AuthHost"));
         putIfNotNull(tmp, "api.mojang.com", accountHost != null ? accountHost : LokiUtil.MANIFEST_ATTRS.get("AccountHost"));
         putIfNotNull(tmp, "sessionserver.mojang.com", sessionHost != null ? sessionHost : LokiUtil.MANIFEST_ATTRS.get("SessionHost"));
         putIfNotNull(tmp, "api.minecraftservices.com", servicesHost != null ? servicesHost : LokiUtil.MANIFEST_ATTRS.get("ServicesHost"));
 
-        YGGDRASIL_MAP = tmp;
-        IS_MOJANG = "https://api.mojang.com".equals(YGGDRASIL_MAP.get("api.mojang.com"))
-                && "https://sessionserver.mojang.com".equals(YGGDRASIL_MAP.get("sessionserver.mojang.com"));
+        routes = new ServerRoutes(tmp);
 
         INTERCEPTED_DOMAINS = new HashSet<String>(Arrays.asList(
-                "discovery.minecraftservices.com",
                 "s3.amazonaws.com",
                 "www.minecraft.net",
                 "skins.minecraft.net",
@@ -67,20 +65,19 @@ public class RequestInterceptor {
         if (!Loki.enable_snooper) {
             INTERCEPTED_DOMAINS.add("snoop.minecraft.net");
         }
-        if (!Loki.modded_capes && !IS_MOJANG) {
-            INTERCEPTED_DOMAINS.add("s.optifine.net");
-            INTERCEPTED_DOMAINS.add("161.35.130.99"); // Cloaks+
-            INTERCEPTED_DOMAINS.add("api.rumblecapes.xyz");
-        }
+    }
+
+    public static boolean isMojang() {
+        return "https://api.mojang.com".equals(routes.base("api.mojang.com"))
+                && "https://sessionserver.mojang.com".equals(routes.base("sessionserver.mojang.com"));
     }
 
     private static void putIfNotNull(Map<String, String> map, String key, String value) {
         if (value != null) map.put(key, value);
     }
 
-    // authlib-injector specific endpoints
-    public static void registerAliHost(String host, String url) {
-        if (host != null && url != null) YGGDRASIL_MAP.put(host, url);
+    public static String rewriteUrl(String url) {
+        return routes.rewriteForClient(url);
     }
 
     public static void setURLFactory() {
@@ -93,11 +90,16 @@ public class RequestInterceptor {
             Loki.log.warn("Mojang API fixer mod, expect total catastrophic breakage!");
             return;
         }
-        if (isModernForge()) {
+        if (!FACTORY_ENABLED) {
             Loki.log.warn("This Forge environment does not support Loki's URL factory :(");
             Loki.log.warn("Your API server may potentially not be queried by mods that utilize");
             Loki.log.warn("the Mojang API!");
             return;
+        }
+        if (!Loki.modded_capes && !isMojang()) {
+            INTERCEPTED_DOMAINS.add("s.optifine.net");
+            INTERCEPTED_DOMAINS.add("161.35.130.99"); // Cloaks+
+            INTERCEPTED_DOMAINS.add("api.rumblecapes.xyz");
         }
         URL.setURLStreamHandlerFactory(new URLStreamHandlerFactory() {
             public URLStreamHandler createURLStreamHandler(String protocol) {
@@ -122,22 +124,21 @@ public class RequestInterceptor {
 
     private static URLConnection wrapConnection(URL originalUrl, URLConnection originalConn) throws UnknownHostException, UnsupportedEncodingException {
         if (!(originalConn instanceof HttpURLConnection)) return originalConn;
-        String host = originalUrl.getHost();
+        String host = originalUrl.getHost().toLowerCase(Locale.ENGLISH);
         String path = originalUrl.getPath();
         String query = originalUrl.getQuery();
         Loki.log.debug("Connection: " + ((HttpURLConnection) originalConn).getRequestMethod() + " " + originalUrl);
-        boolean isAPIServer = false;
-        for (Object v : YGGDRASIL_MAP.values())
-            if (v != null && v.toString().contains(host)) { isAPIServer = true; break; }
-        if (YGGDRASIL_MAP.containsKey(host) || isAPIServer) {
-            if (path.endsWith("/events") && !Loki.enable_snooper) { // Snooper (1.18+): https://api.minecraftservices.com/events
-                Loki.log.info("Intercepting snooper request");
-                return Ygglib.FakeURLConnection(originalUrl, originalConn, 403, ("Nice try ;)").getBytes("UTF-8"));
-            }
+        boolean routed = routes.base(host) != null;
+        if (!Loki.enable_snooper && path.endsWith("/events") && (routed || routes.hasDestinationHost(host))) {
+            Loki.log.info("Intercepting snooper request");
+            return Ygglib.FakeURLConnection(originalUrl, originalConn, 403, ("Nice try ;)").getBytes("UTF-8"));
         }
-        if (YGGDRASIL_MAP.containsKey(host)) { // yggdrasil
+        if (ServerRoutes.DISCOVERY.equals(host) && Discovery.PATH.equals(path)) {
+            return Ygglib.FakeURLConnection(originalUrl, originalConn, 200, Discovery.getJson(query).getBytes("UTF-8"));
+        }
+        if (routed) {
             try {
-                final URL targetUrl = Ygglib.getYggdrasilUrl(originalUrl, originalConn);
+                final URL targetUrl = Ygglib.getYggdrasilUrl(originalUrl);
                 Loki.log.info("Intercepting " + host + " request");
                 Loki.log.debug(originalUrl + " -> " + targetUrl);
                 return mirrorHttpURLConnection(targetUrl, (HttpURLConnection) originalConn);
@@ -146,18 +147,6 @@ public class RequestInterceptor {
                 return originalConn;
             }
         } else if (INTERCEPTED_DOMAINS.contains(host)) {
-            // Endpoint discovery (26.3+)
-            if (host.equals("discovery.minecraftservices.com")) {
-                try {
-                    Loki.log.info("Intercepting discovery request");
-                    return Ygglib.FakeURLConnection(originalUrl, originalConn, 200,
-                            Hooks.getDiscoveryJson(YGGDRASIL_MAP.get("signaling-afd.franchise.minecraft-services.net")).getBytes("UTF-8"));
-                } catch (Exception e) {
-                    Loki.log.error("Failed to serve discovery document", e);
-                    return originalConn;
-                }
-            }
-
             // Authentication
             if (path.equals("/game/joinserver.jsp")) {
                 Loki.log.info("Intercepting joinserver request");
@@ -167,7 +156,7 @@ public class RequestInterceptor {
                 return Ygglib.checkServer(originalUrl, originalConn);
             } else if (path.equals("/heartbeat.jsp")) {
                 try {
-                    final URL targetUrl = new URL(RequestInterceptor.YGGDRASIL_MAP.get("sessionserver.mojang.com") + "/heartbeat.jsp" + (query != null && query.length() != 0 ? "?" + query : ""));
+                    final URL targetUrl = new URL(routes.base("sessionserver.mojang.com") + "/heartbeat.jsp" + (query != null && query.length() != 0 ? "?" + query : ""));
                     Loki.log.debug("Intercepting heartbeat");
                     Loki.log.debug(originalUrl + " -> " + targetUrl);
                     return mirrorHttpURLConnection(targetUrl, (HttpURLConnection) originalConn);
