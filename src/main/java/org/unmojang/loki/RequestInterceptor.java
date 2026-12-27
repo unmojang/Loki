@@ -5,6 +5,7 @@ import org.unmojang.loki.hooks.LauncherHooks;
 import org.unmojang.loki.util.HttpUtil;
 import sun.misc.Unsafe;
 
+import javax.net.ssl.HttpsURLConnection;
 import java.io.*;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -128,17 +129,22 @@ public class RequestInterceptor {
         String path = originalUrl.getPath();
         String query = originalUrl.getQuery();
         Loki.log.debug("Connection: " + ((HttpURLConnection) originalConn).getRequestMethod() + " " + originalUrl);
-        boolean routed = routes.base(host) != null;
+        boolean routed = routes.isRouted(originalUrl);
         if (!Loki.enable_snooper && path.endsWith("/events") && (routed || routes.hasDestinationHost(host))) {
             Loki.log.info("Intercepting snooper request");
             return Ygglib.FakeURLConnection(originalUrl, originalConn, 403, ("Nice try ;)").getBytes("UTF-8"));
         }
         if (ServerRoutes.DISCOVERY.equals(host) && Discovery.PATH.equals(path)) {
-            return Ygglib.FakeURLConnection(originalUrl, originalConn, 200, Discovery.getJson(query).getBytes("UTF-8"));
+            return Ygglib.FakeURLConnection(originalUrl, originalConn, 200, Discovery.getJson(originalUrl.toExternalForm()).getBytes("UTF-8"));
         }
         if (routed) {
             try {
-                final URL targetUrl = Ygglib.getYggdrasilUrl(originalUrl);
+                URL targetUrl = Ygglib.getYggdrasilUrl(originalUrl);
+                // Callers may cast the result to HttpsURLConnection.
+                if (originalConn instanceof HttpsURLConnection && "http".equals(targetUrl.getProtocol())) {
+                    Loki.log.warn("Cannot downgrade HttpsURLConnection to HTTP, forcing HTTPS!");
+                    targetUrl = new URL(targetUrl.toExternalForm().replaceFirst("^http:", "https:"));
+                }
                 Loki.log.info("Intercepting " + host + " request");
                 Loki.log.debug(originalUrl + " -> " + targetUrl);
                 return mirrorHttpURLConnection(targetUrl, (HttpURLConnection) originalConn);

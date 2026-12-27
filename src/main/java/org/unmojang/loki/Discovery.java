@@ -11,13 +11,13 @@ import java.net.URL;
 public final class Discovery {
     static final String PATH = "/minecraft/client";
 
-    public static String getJson(String query) {
+    public static String getJson(String url) {
         ServerRoutes routes = RequestInterceptor.routes;
-        String upstream = routes.base(ServerRoutes.DISCOVERY);
+        if (url == null) url = "https://" + ServerRoutes.DISCOVERY + PATH;
         Json.JSONObject live = new Json.JSONObject();
-        if (upstream != null && !Hooks.OFFLINE_MODE) {
+        if (routes.hasExplicitRoute(url) && !Hooks.OFFLINE_MODE) {
             try {
-                live = fetch(upstream + PATH + (query == null ? "" : "?" + query));
+                live = fetch(routes.rewrite(url, false));
             } catch (Exception e) {
                 Loki.log.warn("Failed to fetch discovery, using bundled endpoints", e);
             }

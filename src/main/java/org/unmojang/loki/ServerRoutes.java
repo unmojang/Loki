@@ -4,8 +4,11 @@ import org.unmojang.loki.util.Json;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URL;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -15,16 +18,19 @@ import java.util.regex.Pattern;
 final class ServerRoutes {
     static final String DISCOVERY = "discovery.minecraftservices.com";
     // TODO: Keep in sync with https://github.com/yushijinhun/authlib-injector/blob/develop/wiki/src/en/yggdrasil-server-technical-specification.md#allowed-domains
-    private static final String[] HOSTS = {
+    private static final List<String> HOSTS = Arrays.asList(
             "api.mojang.com", "authserver.mojang.com", "sessionserver.mojang.com",
             "api.minecraftservices.com", DISCOVERY, "signaling-afd.franchise.minecraft-services.net",
             "mcoapi.minecraft.net", "pc.realms.minecraft.net", "www.minecraft.net"
-    };
+    );
 
     // Paths may contain unescaped templates.
     private static final Pattern URL_PREFIX = Pattern.compile(
-            "^(https?|wss)://([a-z0-9.-]+)(?::[0-9]+)?(?=[/?#]|$)", Pattern.CASE_INSENSITIVE);
+            "^(https?|wss?)://([a-z0-9.-]+)(?::([0-9]+))?(?=[/?#]|$)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern KEY = Pattern.compile(
+            "(?:(?:https?|wss?)://)?([^:/]+)(?::([1-9][0-9]{0,4}))?", Pattern.CASE_INSENSITIVE);
 
+    // Keys are lowercase scheme://host:port, host:port or host.
     private final Map<String, String> targets;
     private final Set<String> explicit = new HashSet<String>();
 
@@ -41,14 +47,32 @@ final class ServerRoutes {
 
         if (routes == null) return;
         String scheme = root.substring(0, root.indexOf(':') + 1);
-        for (String host : HOSTS) {
-            Object value = routes.opt(host);
-            if (value instanceof String && valid((String) value)) {
+        for (String key : routes.keySet()) {
+            Object value = routes.opt(key);
+            if (validKey(key) && value instanceof String && valid((String) value)) {
                 String destination = (String) value;
-                targets.put(host, destination.startsWith("//") ? scheme + destination : destination);
-                explicit.add(host);
+                String normalized = normalizeKey(key);
+                targets.put(normalized, destination.startsWith("//") ? scheme + destination : destination);
+                explicit.add(normalized);
             }
         }
+    }
+
+    private static boolean validKey(String key) {
+        Matcher match = KEY.matcher(key);
+        return match.matches() && HOSTS.contains(match.group(1).toLowerCase(Locale.ENGLISH))
+                && (match.group(2) == null || Integer.parseInt(match.group(2)) <= 65535);
+    }
+
+    private static String normalizeKey(String key) {
+        String normalized = key.toLowerCase(Locale.ENGLISH);
+        int schemeEnd = normalized.indexOf("://");
+        if (schemeEnd < 0 || normalized.lastIndexOf(':') > schemeEnd) return normalized;
+        return normalized + ":" + defaultPort(normalized.substring(0, schemeEnd));
+    }
+
+    private static String defaultPort(String scheme) {
+        return "http".equals(scheme) || "ws".equals(scheme) ? "80" : "443";
     }
 
     private static boolean valid(String value) {
@@ -66,7 +90,22 @@ final class ServerRoutes {
     }
 
     String base(String host) {
-        return targets.get(host);
+        return lookup("https", host, null, false);
+    }
+
+    boolean isRouted(URL url) {
+        return lookup(url.getProtocol(), url.getHost(), url.getPort() < 0 ? null : String.valueOf(url.getPort()), false) != null;
+    }
+
+    private String lookup(String scheme, String host, String port, boolean explicitOnly) {
+        scheme = scheme.toLowerCase(Locale.ENGLISH);
+        host = host.toLowerCase(Locale.ENGLISH);
+        port = port == null ? defaultPort(scheme) : port.replaceFirst("^0+(?=.)", "");
+        for (String key : new String[] { scheme + "://" + host + ":" + port, host + ":" + port, host }) {
+            String target = targets.get(key);
+            if (target != null && (!explicitOnly || explicit.contains(key))) return target;
+        }
+        return null;
     }
 
     void install() {
@@ -93,7 +132,7 @@ final class ServerRoutes {
 
     boolean hasExplicitRoute(String url) {
         Matcher match = URL_PREFIX.matcher(url);
-        return match.find() && explicit.contains(match.group(2).toLowerCase(Locale.ENGLISH));
+        return match.find() && lookup(match.group(1), match.group(2), match.group(3), true) != null;
     }
 
     String rewriteForClient(String url) {
@@ -101,25 +140,22 @@ final class ServerRoutes {
     }
 
     String rewrite(String url, boolean deferToFactory) {
-        if (!url.regionMatches(true, 0, "http", 0, 4) && !url.regionMatches(true, 0, "wss", 0, 3)) return url;
+        if (!url.regionMatches(true, 0, "http", 0, 4) && !url.regionMatches(true, 0, "ws", 0, 2)) return url;
         Matcher match = URL_PREFIX.matcher(url);
         if (!match.find()) return url;
         String host = match.group(2).toLowerCase(Locale.ENGLISH);
-        boolean wss = "wss".equalsIgnoreCase(match.group(1));
-        if (wss && !explicit.contains(host)) return url;
-        String target = base(host);
+        String scheme = match.group(1).toLowerCase(Locale.ENGLISH);
+        boolean webSocket = scheme.startsWith("ws");
+        String target = lookup(scheme, host, match.group(3), webSocket);
         if (target == null || target.length() == 0) return url;
         String suffix = url.substring(match.end());
-        if (deferToFactory && !wss) {
+        if (deferToFactory && !webSocket) {
             if (DISCOVERY.equals(host) && (suffix.equals(Discovery.PATH) || suffix.startsWith(Discovery.PATH + "?"))) return url;
             // Defer overlapping routes so the factory applies exactly one mapping.
             Matcher destination = URL_PREFIX.matcher(target);
-            if (destination.find()) {
-                String nextHost = destination.group(2).toLowerCase(Locale.ENGLISH);
-                if (targets.containsKey(nextHost)) return url;
-            }
+            if (destination.find() && lookup(destination.group(1), destination.group(2), destination.group(3), false) != null) return url;
         }
-        if (wss) target = "wss:" + target.substring(target.indexOf("//"));
+        if (webSocket) target = scheme + ":" + target.substring(target.indexOf("//"));
         else target = LokiUtil.normalizeUrl(target);
         while (target.endsWith("/")) target = target.substring(0, target.length() - 1);
         return target + suffix;
