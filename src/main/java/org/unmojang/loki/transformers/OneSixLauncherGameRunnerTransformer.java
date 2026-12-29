@@ -72,9 +72,32 @@ public class OneSixLauncherGameRunnerTransformer extends LokiTransformer {
             mn.instructions.insertBefore(insn, patch);
 
             Loki.log.debug("Patching JVM args into " + LokiUtil.getFqmn(className, mn.name, mn.desc));
+            patchStartGame(className, mn);
             return true;
         }
         return false;
+    }
+
+    private static void patchStartGame(String className, MethodNode mn) {
+        for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (!(insn instanceof MethodInsnNode)) continue;
+            MethodInsnNode min = (MethodInsnNode) insn;
+            if (!"com/mojang/launcher/game/process/GameProcessFactory".equals(min.owner)
+                    || !"startGame".equals(min.name)
+                    || !"(Lcom/mojang/launcher/game/process/GameProcessBuilder;)Lcom/mojang/launcher/game/process/GameProcess;".equals(min.desc)) continue;
+
+            InsnList patch = new InsnList();
+            patch.add(new InsnNode(Opcodes.DUP));
+            patch.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL,
+                    "com/mojang/launcher/game/process/GameProcessBuilder", "getArguments", "()Ljava/util/List;", false));
+            patch.add(new MethodInsnNode(Opcodes.INVOKESTATIC,
+                    "org/unmojang/loki/hooks/LauncherHooks", "escapeUserProperties", "(Ljava/util/List;)V", false));
+            mn.instructions.insertBefore(insn, patch);
+
+            Loki.log.debug("Escaping userProperties in " + LokiUtil.getFqmn(className, mn.name, mn.desc));
+            return;
+        }
+        Loki.log.debug("Could not find startGame call in " + LokiUtil.getFqmn(className, mn.name, mn.desc));
     }
 
     private static boolean patchGameLauncher(String className, MethodNode mn) {

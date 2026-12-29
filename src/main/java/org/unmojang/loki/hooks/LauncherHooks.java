@@ -23,6 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 @SuppressWarnings({"unused", "CallToPrintStackTrace"})
 public class LauncherHooks {
     private static final File STARTUP_DIR = new File(System.getProperty("user.dir"));
+    private static final boolean IS_WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ENGLISH).startsWith("windows");
     public static final String VERSION_MANIFEST_URL = "https://mcphackers.org/BetterJSONs/version_manifest_v2.json";
     public static final Map<String, String> libraryUrlMap = new ConcurrentHashMap<String, String>();
 
@@ -726,7 +727,7 @@ public class LauncherHooks {
 
             replacements.put("user_type", "msa");
             replacements.put("version_type", extractVersionType(version));
-            replacements.put("user_properties", "{}");
+            replacements.put("user_properties", userPropertiesJson(auth));
             replacements.put("clientid", "");
             replacements.put("auth_xuid", "");
 
@@ -736,10 +737,70 @@ public class LauncherHooks {
                 }
                 if (flat) args[i] = args[i].replace(assetsDir.getAbsolutePath(), assetsBase.getAbsolutePath());
             }
+            escapeUserProperties(Arrays.asList(args));
         } catch (Throwable t) {
             t.printStackTrace();
         }
         return args;
+    }
+
+    private static String userPropertiesJson(Object auth) {
+        try {
+            Object props = auth.getClass().getMethod("getUserProperties").invoke(auth);
+            if (props == null) return "{}";
+            Object map = props instanceof Map ? props : props.getClass().getMethod("asMap").invoke(props);
+            Json.JSONObject out = new Json.JSONObject();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) map).entrySet()) {
+                Object value = entry.getValue();
+                Iterable<?> values = value instanceof Iterable ? (Iterable<?>) value : Collections.singletonList(value);
+                Json.JSONArray array = new Json.JSONArray();
+                for (Object v : values) array.put(propertyValue(v));
+                out.put(String.valueOf(entry.getKey()), array);
+            }
+            return out.toString();
+        } catch (Throwable t) {
+            return "{}";
+        }
+    }
+
+    private static String propertyValue(Object property) {
+        if (property == null) return "";
+        try {
+            Object value = property.getClass().getMethod("getValue").invoke(property);
+            if (value != null) return value.toString();
+        } catch (Throwable ignored) {}
+        return property.toString();
+    }
+
+    // Windows ProcessBuilder doesn't escape embedded quotes, so the child's argv parser strips them
+    public static void escapeUserProperties(List<String> args) {
+        if (!IS_WINDOWS) return;
+        try {
+            for (int i = 0; i + 1 < args.size(); i++) {
+                if ("--userProperties".equals(args.get(i))) args.set(i + 1, escapeWindowsArg(args.get(i + 1)));
+            }
+        } catch (Throwable t) {
+            t.printStackTrace();
+        }
+    }
+
+    private static String escapeWindowsArg(String arg) {
+        if (arg.indexOf('"') < 0) return arg;
+        StringBuilder sb = new StringBuilder(arg.length() + 16);
+        int backslashes = 0;
+        for (int i = 0; i < arg.length(); i++) {
+            char c = arg.charAt(i);
+            if (c == '\\') {
+                backslashes++;
+                continue;
+            }
+            int count = c == '"' ? backslashes * 2 + 1 : backslashes;
+            for (int j = 0; j < count; j++) sb.append('\\');
+            backslashes = 0;
+            sb.append(c);
+        }
+        for (int j = 0; j < backslashes; j++) sb.append('\\');
+        return sb.toString();
     }
 
     private static String extractAccessToken(Object auth) {
