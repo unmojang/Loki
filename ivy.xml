@@ -12,9 +12,9 @@
         <dependency org="org.ow2.asm" name="asm-tree" rev="${asm.version}" conf="compile,runtime->default"/>
         <dependency org="org.ow2.asm" name="asm-commons" rev="${asm.version}" conf="compile,runtime->default"/>
 
-        <dependency org="org.bouncycastle" name="bcprov-jdk15to18" rev="1.82" conf="compile->default"/>
-        <dependency org="org.bouncycastle" name="bctls-jdk15to18" rev="1.82" conf="compile->default"/>
-        <dependency org="org.bouncycastle" name="bcutil-jdk15to18" rev="1.82" conf="compile->default"/>
+        <dependency org="org.bouncycastle" name="bcprov-jdk15to18" rev="1.87" conf="compile->default"/>
+        <dependency org="org.bouncycastle" name="bctls-jdk15to18" rev="1.87" conf="compile->default"/>
+        <dependency org="org.bouncycastle" name="bcutil-jdk15to18" rev="1.87" conf="compile->default"/>
 
         <dependency org="com.guardsquare" name="proguard-base" rev="7.10.0" conf="tools->default"/>
         <dependency org="org.pantsbuild" name="jarjar" rev="1.7.2" conf="tools->default"/>
