@@ -127,7 +127,7 @@ public class LokiUtil {
         System.exit(1);
     }
 
-    private static boolean tryConnect(String url) throws UnknownHostException {
+    private static SSLHandshakeException tryConnect(String url) throws UnknownHostException {
         try {
             HttpsURLConnection conn = (HttpsURLConnection) new URL(url).openConnection();
             conn.setConnectTimeout(5000);
@@ -142,16 +142,16 @@ public class LokiUtil {
                 Loki.log.error("information and potential solutions.");
                 System.exit(1);
             }
-            return true;
+            return null;
         } catch (SSLHandshakeException e) {
             String message = e.getMessage();
             if (message != null && message.endsWith("handshake_failure")) exitBrokenTLS();
-            return false;
+            return e;
         } catch (UnknownHostException e) {
             throw e;
         } catch (SSLException e) {
             exitBrokenTLS();
-            return false;
+            return null;
         } catch (Exception e) {
             if ("handshake_failure(40)".equals(e.getMessage())) {
                 Loki.log.error("**** BOUNCYCASTLE FAILED TO NEGOTIATE A CIPHER!");
@@ -235,18 +235,22 @@ public class LokiUtil {
 
             if (url.startsWith("http://")) return;
 
-            boolean canConnect = tryConnect(url);
-            if (canConnect) {
+            SSLHandshakeException sslError = tryConnect(url);
+            if (sslError == null) {
                 Loki.log.debug("Java's truststore is recent enough to connect to the API server");
                 return;
             }
 
-            Loki.log.warn("**** OUTDATED JAVA CERTIFICATE STORE DETECTED!");
+            Loki.log.warn("**** SSL CERTIFICATE VALIDATION FAILED!");
             Loki.log.warn("Certificate validation has been disabled to allow connections to the");
-            Loki.log.warn("API server. This allows Loki to function despite the old certificates,");
-            Loki.log.warn("but this is extremely insecure and may expose you to man-in-the-middle");
-            Loki.log.warn("attacks. You should upgrade to a more recent release of Java as soon");
-            Loki.log.warn("as possible to restore proper certificate validation.");
+            Loki.log.warn("API server. This allows Loki to function despite the invalid");
+            Loki.log.warn("certificate, but this is extremely insecure and may expose you to");
+            Loki.log.warn("man-in-the-middle attacks. This is usually caused by an outdated Java");
+            Loki.log.warn("certificate store, so you should upgrade to a more recent release of");
+            Loki.log.warn("Java as soon as possible. If that doesn't help, the API server's");
+            Loki.log.warn("certificate may be expired or self-signed, or something on your");
+            Loki.log.warn("network may be intercepting the connection.");
+            Loki.log.warn("Validation error: " + sslError.getMessage());
 
             SSLContext sc = SSLContext.getInstance("TLS");
             sc.init(null, new TrustManager[]{
