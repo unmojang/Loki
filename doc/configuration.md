@@ -69,6 +69,11 @@ Loki supports JVM arguments to enable or disable some behaviour.
   -DLoki.modify_user_agent=true
   ```
 
+- Refuse to connect when the API server's SSL certificate fails validation
+  ```
+  -DLoki.strict_ssl=true
+  ```
+
 - Re-enable the username validation added in 1.18.2 that kicks usernames containing invalid characters
   ```
   -DLoki.username_validation=true

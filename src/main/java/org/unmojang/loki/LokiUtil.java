@@ -241,6 +241,18 @@ public class LokiUtil {
                 return;
             }
 
+            if (Loki.strict_ssl) {
+                Loki.log.error("**** SSL CERTIFICATE VALIDATION FAILED!");
+                Loki.log.error("Loki could not validate the API server's certificate, and will not");
+                Loki.log.error("connect to it because strict SSL validation is enabled. This is");
+                Loki.log.error("usually caused by an outdated Java certificate store, so you should");
+                Loki.log.error("upgrade to a more recent release of Java. If that doesn't help, the");
+                Loki.log.error("API server's certificate may be expired or self-signed, or something");
+                Loki.log.error("on your network may be intercepting the connection.");
+                Loki.log.error("Validation error: " + sslError.getMessage());
+                System.exit(1);
+            }
+
             Loki.log.warn("**** SSL CERTIFICATE VALIDATION FAILED!");
             Loki.log.warn("Certificate validation has been disabled to allow connections to the");
             Loki.log.warn("API server. This allows Loki to function despite the invalid");
